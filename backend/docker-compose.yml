@@ -1,0 +1,19 @@
+version: "3.9"
+services:
+  postgres-kpop:
+    image: postgres:16-alpine
+    container_name: marketplace_kpop_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: marketplace_kpop
+      POSTGRES_USER: kpop_user
+      POSTGRES_PASSWORD: kpop_password_2026
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./backend/db/migration/V1__esquema.sql:/docker-entrypoint-initdb.d/01_esquema.sql:ro
+      - ./backend/db/migration/V2__datos_prueba.sql:/docker-entrypoint-initdb.d/02_datos_prueba.sql:ro
+      - pgdata_kpop:/var/lib/postgresql/data
+
+volumes:
+  pgdata_kpop:
