@@ -16,13 +16,15 @@ Descripcion:
   Incluye:
     - API REST JSON completa (/api/...) para las 11 pruebas automatizadas.
     - Vistas HTML completas en el servidor (Jinja2) para los 3 roles:
-        * Publico: Catalogo con filtros, Detalle de producto, Login, Registro.
+        * Publico: Catalogo con filtros y fotos, Detalle, Login, Registro.
         * Comprador: Carrito, Compra simulada, Confirmacion, Mis Pedidos.
-        * Vendedor: Mis Publicaciones (alta, edicion, baja logica), Mis Ventas.
+        * Vendedor: Mis Publicaciones (alta con foto URL o archivo, edicion,
+          baja logica) y Mis Ventas.
         * Administrador: Moderacion con motivo obligatorio, Catalogos, Pedidos, Log.
 =============================================================================
 """
 
+import base64
 import hashlib
 import hmac
 import os
@@ -32,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import BaseLoader, Environment
 from pydantic import BaseModel
@@ -104,6 +106,7 @@ class ProductoUpdateInput(BaseModel):
     condicion: Optional[str] = None
     es_edicion_limitada: Optional[bool] = None
     descripcion_estado: Optional[str] = None
+    imagen_url: Optional[str] = None
 
 
 class CarritoItemInput(BaseModel):
@@ -160,6 +163,8 @@ PLANTILLA_BASE = """
         .container { max-width: 1180px; margin: 1.5rem auto; padding: 0 1.25rem; }
         .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 1.25rem; }
+        .prod-img { width: 100%; height: 185px; object-fit: cover; border-radius: 8px; margin-bottom: 0.75rem; background: #ede9fe; }
+        .prod-img-placeholder { width: 100%; height: 185px; border-radius: 8px; margin-bottom: 0.75rem; background: linear-gradient(135deg, #ede9fe, #fce7f3); display: flex; align-items: center; justify-content: center; font-size: 2.5rem; }
         .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; margin-right: 0.3rem; }
         .badge-nuevo { background: #dbeafe; color: #1e40af; }
         .badge-como_nuevo { background: #e0e7ff; color: #3730a3; }
@@ -308,7 +313,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                 condicion VARCHAR(20) NOT NULL CHECK (condicion IN ('NUEVO', 'COMO_NUEVO', 'USADO')),
                 es_edicion_limitada INTEGER NOT NULL DEFAULT 0,
                 descripcion_estado TEXT,
-                imagen_url VARCHAR(500),
+                imagen_url TEXT,
                 estado_publicacion VARCHAR(20) NOT NULL DEFAULT 'PUBLICADA'
                     CHECK (estado_publicacion IN ('PUBLICADA', 'SUSPENDIDA', 'INACTIVA')),
                 fecha_publicacion TEXT NOT NULL,
@@ -437,28 +442,34 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                 INSERT INTO producto (
                     id_producto, id_vendedor, id_categoria, id_artista, id_genero,
                     nombre, descripcion, precio, stock,
-                    condicion, es_edicion_limitada, descripcion_estado, estado_publicacion, fecha_publicacion
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    condicion, es_edicion_limitada, descripcion_estado, imagen_url, estado_publicacion, fecha_publicacion
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
                         1, 2, 1, 3, 2,
                         "Album 5-STAR (Digipack Ver.) - Stray Kids",
                         "Incluye CD, photobook de 24 paginas y photocard aleatoria sellada.",
-                        420.00, 12, "NUEVO", 0, None, "PUBLICADA", ahora,
+                        420.00, 12, "NUEVO", 0, None,
+                        "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=600&q=80",
+                        "PUBLICADA", ahora,
                     ),
                     (
                         2, 2, 2, 1, 1,
                         "Official Lightstick ARMY Bomb Map of the Soul SE",
                         "Lightstick oficial con Bluetooth y set de 7 photocards.",
-                        1350.00, 3, "NUEVO", 1, None, "PUBLICADA", ahora,
+                        1350.00, 3, "NUEVO", 1, None,
+                        "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&w=600&q=80",
+                        "PUBLICADA", ahora,
                     ),
                     (
                         3, 3, 3, 5, 3,
                         "Photocard Hanni Get Up (WeVerse POB)",
                         "Photocard oficial de preventa en funda y toploader rigido.",
                         380.00, 2, "COMO_NUEVO", 1,
-                        "Conservada en binder desde su apertura.", "PUBLICADA", ahora,
+                        "Conservada en binder desde su apertura.",
+                        "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80",
+                        "PUBLICADA", ahora,
                     ),
                     (
                         4, 3, 1, 2, 1,
@@ -466,6 +477,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                         "Edicion numerada de coleccion en vinilo rosa translucido.",
                         1890.00, 1, "USADO", 1,
                         "Pieza unica. El vinilo no tiene rayones; caja exterior con leve desgaste en esquina.",
+                        "https://images.unsplash.com/photo-1539375665275-f9de415ef9ac?auto=format&fit=crop&w=600&q=80",
                         "PUBLICADA", ahora,
                     ),
                 ],
@@ -512,6 +524,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             "condicion": row["condicion"],
             "es_edicion_limitada": bool(row["es_edicion_limitada"]),
             "descripcion_estado": row["descripcion_estado"],
+            "imagen_url": row["imagen_url"],
             "estado_publicacion": row["estado_publicacion"],
             "disponibilidad": calcular_disponibilidad(stock, umbral),
         }
@@ -777,7 +790,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                 condicion,
                 1 if datos.es_edicion_limitada else 0,
                 desc_estado or None,
-                datos.imagen_url,
+                (datos.imagen_url or "").strip() or None,
                 ahora,
             ),
         )
@@ -819,6 +832,11 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             if datos.es_edicion_limitada is not None
             else actual["es_edicion_limitada"]
         )
+        nueva_imagen = (
+            (datos.imagen_url.strip() or None)
+            if datos.imagen_url is not None
+            else actual["imagen_url"]
+        )
 
         if nuevo_precio < 0 or nuevo_stock < 0:
             raise HTTPException(status_code=400, detail="Precio y stock deben ser mayores o iguales a 0")
@@ -827,7 +845,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             """
             UPDATE producto
             SET nombre = ?, descripcion = ?, precio = ?, stock = ?,
-                condicion = ?, es_edicion_limitada = ?, descripcion_estado = ?
+                condicion = ?, es_edicion_limitada = ?, descripcion_estado = ?, imagen_url = ?
             WHERE id_producto = ?
             """,
             (
@@ -838,6 +856,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                 nueva_condicion,
                 nueva_limitada,
                 (nueva_desc_estado or "").strip() or None,
+                nueva_imagen,
                 id_producto,
             ),
         )
@@ -1376,6 +1395,11 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             <div class="grid">
                 {% for p in productos %}
                     <div class="card">
+                        {% if p.imagen_url %}
+                            <img class="prod-img" src="{{ p.imagen_url }}" alt="{{ p.nombre }}" onerror="this.style.display='none'">
+                        {% else %}
+                            <div class="prod-img-placeholder">🎵</div>
+                        {% endif %}
                         <div style="margin-bottom:0.5rem;">
                             <span class="badge badge-{{ p.condicion | lower }}">{{ p.condicion.replace('_', ' ') }}</span>
                             {% if p.es_edicion_limitada %}
@@ -1420,41 +1444,50 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
         usuario = obtener_usuario_desde_request(request)
         tmpl = jinja_env.from_string(
             """
-            <div class="card">
-                <div style="margin-bottom:0.5rem;">
-                    <span class="badge badge-{{ p.condicion | lower }}">{{ p.condicion.replace('_', ' ') }}</span>
-                    {% if p.es_edicion_limitada %}
-                        <span class="badge badge-limitada">★ Edición Limitada</span>
+            <div class="card" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:1.5rem; align-items:start;">
+                <div>
+                    {% if p.imagen_url %}
+                        <img src="{{ p.imagen_url }}" alt="{{ p.nombre }}" style="width:100%; max-height:380px; object-fit:cover; border-radius:12px;">
+                    {% else %}
+                        <div class="prod-img-placeholder" style="height:300px;">🎵</div>
                     {% endif %}
-                    <span class="badge {% if p.disponibilidad == 'Agotado' %}badge-agotado{% elif p.disponibilidad == 'Poco stock' %}badge-poco{% else %}badge-disp{% endif %}">
-                        {{ p.disponibilidad }} ({{ p.stock }} en stock)
-                    </span>
                 </div>
-                <h2>{{ p.nombre }}</h2>
-                <p style="color:var(--muted);">Vendedor: <strong>{{ p.nombre_vendedor }}</strong> · Artista: <strong>{{ p.nombre_artista or 'Varios' }}</strong> · Categoría: {{ p.nombre_categoria }}</p>
-                <p style="margin:0.75rem 0;">{{ p.descripcion or '' }}</p>
-                {% if p.descripcion_estado %}
-                    <p style="background:#fef3c7; padding:0.65rem; border-radius:8px; margin-bottom:0.75rem;">
-                        <strong>Estado físico reportado por el vendedor:</strong> {{ p.descripcion_estado }}
+                <div>
+                    <div style="margin-bottom:0.5rem;">
+                        <span class="badge badge-{{ p.condicion | lower }}">{{ p.condicion.replace('_', ' ') }}</span>
+                        {% if p.es_edicion_limitada %}
+                            <span class="badge badge-limitada">★ Edición Limitada</span>
+                        {% endif %}
+                        <span class="badge {% if p.disponibilidad == 'Agotado' %}badge-agotado{% elif p.disponibilidad == 'Poco stock' %}badge-poco{% else %}badge-disp{% endif %}">
+                            {{ p.disponibilidad }} ({{ p.stock }} en stock)
+                        </span>
+                    </div>
+                    <h2>{{ p.nombre }}</h2>
+                    <p style="color:var(--muted);">Vendedor: <strong>{{ p.nombre_vendedor }}</strong> · Artista: <strong>{{ p.nombre_artista or 'Varios' }}</strong> · Categoría: {{ p.nombre_categoria }}</p>
+                    <p style="margin:0.75rem 0;">{{ p.descripcion or '' }}</p>
+                    {% if p.descripcion_estado %}
+                        <p style="background:#fef3c7; padding:0.65rem; border-radius:8px; margin-bottom:0.75rem;">
+                            <strong>Estado físico reportado por el vendedor:</strong> {{ p.descripcion_estado }}
+                        </p>
+                    {% endif %}
+                    <p style="font-size:1.45rem; font-weight:700; color:var(--primary); margin:0.75rem 0;">
+                        ${{ "%.2f"|format(p.precio) }} MXN
                     </p>
-                {% endif %}
-                <p style="font-size:1.45rem; font-weight:700; color:var(--primary); margin:0.75rem 0;">
-                    ${{ "%.2f"|format(p.precio) }} MXN
-                </p>
 
-                {% if usuario and usuario.rol == 'COMPRADOR' and p.stock > 0 %}
-                    <form method="POST" action="/carrito/agregar" style="display:flex; gap:0.75rem; align-items:center; max-width:360px; margin-bottom:1rem;">
-                        <input type="hidden" name="id_producto" value="{{ p.id_producto }}">
-                        <input type="number" name="cantidad" value="1" min="1" max="{{ p.stock }}" style="width:90px; margin:0;">
-                        <button type="submit" class="btn">Agregar al carrito</button>
-                    </form>
-                {% elif not usuario and p.stock > 0 %}
-                    <p style="margin-bottom:1rem; font-size:0.9rem; color:var(--muted);">
-                        <a href="/login">Inicia sesión como Comprador</a> para agregar este artículo al carrito.
-                    </p>
-                {% endif %}
+                    {% if usuario and usuario.rol == 'COMPRADOR' and p.stock > 0 %}
+                        <form method="POST" action="/carrito/agregar" style="display:flex; gap:0.75rem; align-items:center; max-width:360px; margin-bottom:1rem;">
+                            <input type="hidden" name="id_producto" value="{{ p.id_producto }}">
+                            <input type="number" name="cantidad" value="1" min="1" max="{{ p.stock }}" style="width:90px; margin:0;">
+                            <button type="submit" class="btn">Agregar al carrito</button>
+                        </form>
+                    {% elif not usuario and p.stock > 0 %}
+                        <p style="margin-bottom:1rem; font-size:0.9rem; color:var(--muted);">
+                            <a href="/login">Inicia sesión como Comprador</a> para agregar este artículo al carrito.
+                        </p>
+                    {% endif %}
 
-                <a class="btn btn-outline" href="/">← Volver al catálogo</a>
+                    <a class="btn btn-outline" href="/">← Volver al catálogo</a>
+                </div>
             </div>
             """
         )
@@ -1744,7 +1777,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             <div class="two-col">
                 <div class="card">
                     <h3>Publicar Nuevo Producto (RF-08)</h3>
-                    <form method="POST" action="/vendedor/productos/crear" style="margin-top:0.75rem;">
+                    <form method="POST" action="/vendedor/productos/crear" enctype="multipart/form-data" style="margin-top:0.75rem;">
                         <label>Nombre del producto</label>
                         <input type="text" name="nombre" required placeholder="Ej. Álbum Proof Compact Edition">
                         <label>Descripción</label>
@@ -1789,6 +1822,10 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                         </select>
                         <label>Descripción del estado físico (obligatoria si es Usado)</label>
                         <input type="text" name="descripcion_estado" placeholder="Ej. Caja abierta, disco sin rayones...">
+                        <label>Foto del producto — Subir imagen desde tu dispositivo (opcional)</label>
+                        <input type="file" name="imagen_archivo" accept="image/*">
+                        <label>O pega la URL de una imagen (opcional)</label>
+                        <input type="url" name="imagen_url" placeholder="https://ejemplo.com/foto-album.jpg">
                         <label style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">
                             <input type="checkbox" name="es_edicion_limitada" value="true" style="width:auto; margin:0;">
                             ★ Marcar como Edición Limitada
@@ -1822,10 +1859,17 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
             <div class="card">
                 <h3>Mis Publicaciones (RF-09)</h3>
                 <table>
-                    <thead><tr><th>Producto</th><th>Condición</th><th>Estado</th><th>Precio y Stock</th><th>Acciones</th></tr></thead>
+                    <thead><tr><th>Foto</th><th>Producto</th><th>Condición</th><th>Estado</th><th>Precio y Stock</th><th>Acciones</th></tr></thead>
                     <tbody>
                         {% for p in mis_productos %}
                         <tr>
+                            <td>
+                                {% if p.imagen_url %}
+                                    <img src="{{ p.imagen_url }}" alt="{{ p.nombre }}" style="width:52px; height:52px; object-fit:cover; border-radius:6px;">
+                                {% else %}
+                                    <span style="font-size:1.5rem;">🎵</span>
+                                {% endif %}
+                            </td>
                             <td>
                                 <strong>{{ p.nombre }}</strong><br>
                                 <small style="color:var(--muted);">{{ p.nombre_categoria }} · {{ p.disponibilidad }}</small>
@@ -1872,7 +1916,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
         )
 
     @app.post("/vendedor/productos/crear")
-    def html_vendedor_crear_producto(
+    async def html_vendedor_crear_producto(
         request: Request,
         nombre: str = Form(...),
         descripcion: str = Form(""),
@@ -1883,12 +1927,27 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
         stock: int = Form(...),
         condicion: str = Form(...),
         descripcion_estado: str = Form(""),
+        imagen_url: str = Form(""),
+        imagen_archivo: Optional[UploadFile] = File(None),
         es_edicion_limitada: Optional[str] = Form(None),
     ):
         usuario = obtener_usuario_desde_request(request)
         if not usuario or usuario["rol"] != "VENDEDOR":
             return RedirectResponse(url="/login", status_code=303)
         try:
+            url_final = imagen_url.strip() or None
+            if imagen_archivo and imagen_archivo.filename:
+                contenido_bytes = await imagen_archivo.read()
+                if len(contenido_bytes) > 2 * 1024 * 1024:
+                    return RedirectResponse(
+                        url="/vendedor/panel?err=La+imagen+no+debe+superar+2+MB",
+                        status_code=303,
+                    )
+                if contenido_bytes:
+                    mime = imagen_archivo.content_type or "image/jpeg"
+                    b64 = base64.b64encode(contenido_bytes).decode("ascii")
+                    url_final = f"data:{mime};base64,{b64}"
+
             datos = ProductoInput(
                 id_categoria=id_categoria,
                 id_artista=int(id_artista) if id_artista.isdigit() else None,
@@ -1900,6 +1959,7 @@ def crear_app(db_path: str = ":memory:", poblar_datos_iniciales: bool = True) ->
                 condicion=condicion,
                 es_edicion_limitada=(es_edicion_limitada == "true"),
                 descripcion_estado=descripcion_estado,
+                imagen_url=url_final,
             )
             api_vendedor_crear_producto(datos, usuario)
             return RedirectResponse(url="/vendedor/panel?msg=Producto+publicado+correctamente", status_code=303)
